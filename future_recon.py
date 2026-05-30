@@ -1,83 +1,102 @@
-import nmap
+#!/usr/bin/env python3
 import sys
+import os
 import json
+import nmap
 from datetime import datetime
-from tabulate import tabulate
 
-def jalanin_recon(target_ip):
+def check_sudo():
+    if os.geteuid() != 0:
+        print("[!] ERROR: Alat ini wajib dijalankan dengan 'sudo' agar fitur scanning Nmap berfungsi penuh!")
+        sys.exit(1)
+
+def run_recon(target):
+    check_sudo()
+    print("=" * 60)
+    print(f"       FUTURE RECON v2.5 - UPGRADED ENGINE")
+    print(f"       Waktu Scan: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}")
+    print("=" * 60)
+    print(f"[*] Memulai pengintaian pada target: {target}...\n")
+
+    # Inisialisasi Nmap Port Scanner
     nm = nmap.PortScanner()
-    print(f"[*] Memulai scanning pada target: {target_ip}")
-    print("[*] Melakukan pemetaan host dan port (AI-Ready Automation)...")
     
-    # -F berarti Fast Scan (port populer), -sV untuk mendeteksi versi aplikasi/service
-    nm.scan(hosts=target_ip, arguments='-F -sV') 
-    
-    semua_hasil = []
-    
+    try:
+        # Argumen -O untuk OS Detection, -sV untuk Service Version
+        nm.scan(target, arguments='-O -sV -F')
+    except Exception as e:
+        print(f"[!] Gagal melakukan scanning: {e}")
+        sys.exit(1)
+
+    scan_results = {}
+
     for host in nm.all_hosts():
-        host_status = nm[host].state()
-        hostname = nm[host].hostname() if nm[host].hostname() else "Unknown"
+        state = nm[host].state()
+        print(f"[+] Target [{host}] terdeteksi: {state.upper()}")
         
+        # FITUR UPGRADE 1: Cek Estimasi OS Target
+        os_name = "Tidak Diketahui / Dilindungi Firewall"
+        if 'osmatch' in nm[host] and len(nm[host]['osmatch']) > 0:
+            os_name = nm[host]['osmatch'][0]['name']
+        print(f"[*] Perkiraan Sistem Operasi (OS): {os_name}")
+        
+        scan_results[host] = {
+            "status": state,
+            "os_detection": os_name,
+            "ports": []
+        }
+
+        # Scanning Port
         for proto in nm[host].all_protocols():
             lport = nm[host][proto].keys()
-            for port in lport:
-                service_info = nm[host][proto][port]
-                service_name = service_info.get('name', 'unknown')
-                service_version = service_info.get('version', 'unknown')
+            for port in sorted(lport):
+                port_data = nm[host][proto][port]
+                port_state = port_data['state']
+                service = port_data['name']
+                version = port_data['version']
+                product = port_data['product']
                 
-                # Logika Rekomendasi Otomatis
-                rekomendasi = "Aman / Monitor berkala"
-                if port == 22:
-                    rekomendasi = "Kritis! Amankan SSH, matikan password login, gunakan Key-based Auth."
-                elif port in [80, 8080]:
-                    rekomendasi = "Peringatan! Web Server terbuka. Lakukan dirsearch untuk cek kebocoran folder."
-                elif port == 443:
-                    rekomendasi = "Optimal. Pastikan konfigurasi SSL/TLS menggunakan cipher yang kuat."
-                elif port == 21:
-                    rekomendasi = "Kritis! FTP terdeteksi. Gunakan SFTP/FTPS untuk enkripsi transfer file."
+                print(f"    -> Port {port}/{proto}: {port_state.upper()} | Layanan: {service} ({product} {version})")
                 
-                semua_hasil.append({
-                    "IP Address": host,
-                    "Hostname": hostname,
-                    "Status": host_status,
-                    "Port": f"{port}/{proto}",
-                    "Service": service_name,
-                    "Version": service_version,
-                    "Rekomendasi": rekomendasi
-                })
-                
-    return semua_hasil
+                # FITUR UPGRADE 2: Rekomendasi Keamanan Otomatis Berdasarkan Port
+                advisory = "Aman / Port Standar"
+                if port == 21:
+                    advisory = "BAHAYA: FTP sangat rawan sniffing! Disarankan ganti ke SFTP jika memungkinkan."
+                elif port == 22 and "OpenSSH" not in product:
+                    advisory = "PERINGATAN: Pastikan SSH menggunakan versi terbaru untuk menghindari exploit."
+                elif port == 23:
+                    advisory = "KRITIS: Telnet mengirim data tanpa enkripsi! Sangat disarankan untuk ditutup."
+                elif port == 80:
+                    advisory = "INFO: Port HTTP biasa terbuka. Jika ini server publik, migrasikan ke HTTPS (Port 443)."
 
-def simpan_dan_tampilkan(data_scan, target_input):
-    if not data_scan:
-        print("\n[-] Tidak ada host aktif atau port terbuka yang ditemukan.")
-        return
-        
-    # Tampilkan di Terminal pakai Tabulate (Format Tabel)
-    print("\n" + "="*80)
-    print(f" LOG HASIL AUDIT JARINGAN - {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}")
-    print("="*80)
-    
-    # Ambil isi dictionary untuk dijadikan baris tabel
-    headers = data_scan[0].keys()
-    rows = [x.values() for x in data_scan]
-    print(tabulate(rows, headers=headers, tablefmt="grid"))
-    
-    # Auto-save ke JSON file untuk kebutuhan dokumentasi siber
-    filename = f"scan_result_{datetime.now().strftime('%Y%m%d_%H%M%S')}.json"
-    with open(filename, 'w') as f:
-        json.dump(data_scan, f, indent=4)
-    print(f"\n[+] Laporan audit berhasil disimpan ke file: {filename}")
+                if advisory != "Aman / Port Standar":
+                    print(f"       [!] Rekomendasi: {advisory}")
+
+                scan_results[host]["ports"].append({
+                    "port": port,
+                    "protocol": proto,
+                    "state": port_state,
+                    "service": service,
+                    "version": f"{product} {version}",
+                    "security_advisory": advisory
+                })
+
+    # Menyimpan laporan otomatis dalam bentuk JSON yang rapi
+    if scan_results:
+        filename = f"report_{target.replace('/', '_')}.json"
+        with open(filename, 'w') as f:
+            json.dump(scan_results, f, indent=4)
+        print("\n" + "=" * 60)
+        print(f"[✔] SUKSES! Laporan pengintaian disimpan di: {filename}")
+        print("=" * 60)
+    else:
+        print("\n[!] Scan selesai, tidak ada host aktif yang ditemukan.")
 
 if __name__ == "__main__":
-    # Validasi input argumen CLI
     if len(sys.argv) < 2:
-        print("\n[!] Error: Target IP belum dimasukkan.")
-        print("Cara Pakai: sudo python3 future_recon.py <TARGET_IP_ATAU_SUBNET>")
-        print("Contoh 1  : sudo python3 future_recon.py 127.0.0.1")
-        print("Contoh 2  : sudo python3 future_recon.py 192.168.1.0/24\n")
+        print("[-] Cara Penggunaan salah!")
+        print("[-] Contoh yang benar: sudo python3 future_recon.py 192.168.1.1")
         sys.exit(1)
-        
-    target = sys.argv[1]
-    hasil = jalanin_recon(target)
-    simpan_dan_tampilkan(hasil, target)
+    
+    target_input = sys.argv[1]
+    run_recon(target_input)
